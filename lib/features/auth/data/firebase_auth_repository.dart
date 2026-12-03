@@ -131,8 +131,7 @@ class FirebaseAuthRepository
     _googleDriveAccessToken = null;
   }
 
-  @override
-  Future<void> deleteAccount() async {
+  Future<String> reauthenticate() async {
     final user = _firebaseAuth.currentUser;
     if (user == null) throw const AuthFailure('Inicia sesión nuevamente.');
     try {
@@ -163,10 +162,14 @@ class FirebaseAuthRepository
     }
     final token = await user.getIdToken(true);
     if (token == null || _firebaseAuth.currentUser?.uid != user.uid) {
-      throw const AuthFailure(
-        'Inicia sesión nuevamente para eliminar tu cuenta.',
-      );
+      throw const AuthFailure('Inicia sesión nuevamente.');
     }
+    return token;
+  }
+
+  @override
+  Future<void> deleteAccount() async {
+    final token = await reauthenticate();
     try {
       await _beforeSignOut?.call();
       await _dio.delete<void>(

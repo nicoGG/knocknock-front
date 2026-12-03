@@ -24,6 +24,7 @@ abstract interface class GoogleDriveAppDataClient {
   Future<String> readFile(String id);
 
   Future<void> createFile({required String name, required String contents});
+  Future<void> replaceFile(String id, String contents);
 }
 
 typedef GoogleAuthorizationHeadersProvider =
@@ -89,20 +90,28 @@ class DioGoogleDriveAppDataClient implements GoogleDriveAppDataClient {
     required String contents,
   }) async {
     final headers = await _requireHeaders();
-    final metadata = await _dio.post<Map<String, dynamic>>(
-      _filesUrl,
-      data: {
-        'name': name,
-        'parents': const ['appDataFolder'],
-        'mimeType': 'application/json',
-      },
-      queryParameters: const {'fields': 'id'},
-      options: Options(headers: headers),
+    final boundary = const Uuid().v4();
+    final metadata = jsonEncode({
+      'name': name,
+      'parents': ['appDataFolder'],
+      'mimeType': 'application/json',
+    });
+    await _dio.post<void>(
+      _uploadUrl,
+      data: utf8.encode(
+        '--$boundary\r\nContent-Type: application/json\r\n\r\n$metadata\r\n--$boundary\r\nContent-Type: application/json\r\n\r\n$contents\r\n--$boundary--\r\n',
+      ),
+      queryParameters: const {'uploadType': 'multipart'},
+      options: Options(
+        headers: headers,
+        contentType: 'multipart/related; boundary=$boundary',
+      ),
     );
-    final id = metadata.data?['id'];
-    if (id is! String || id.isEmpty) {
-      throw StateError('Google Drive no devolvió el archivo creado');
-    }
+  }
+
+  @override
+  Future<void> replaceFile(String id, String contents) async {
+    final headers = await _requireHeaders();
     await _dio.patch<void>(
       '$_uploadUrl/${Uri.encodeComponent(id)}',
       data: utf8.encode(contents),
@@ -131,71 +140,144 @@ class GoogleDriveE2eeAccountRecoveryIdentityStore
     implements E2eeAccountRecoveryIdentityStore {
   GoogleDriveE2eeAccountRecoveryIdentityStore({
     required this.client,
+    required this.recoveryCode,
+    SecureKeyValueStore? storage,
+    E2eeKeyStore? devices,
     X25519? x25519,
     Sha256? sha256,
-  }) : _x25519 = x25519 ?? X25519(),
+  }) : _storage = storage ?? FlutterSecureKeyValueStore(),
+       _devices = devices ?? E2eeKeyStore(),
+       _x25519 = x25519 ?? X25519(),
        _sha256 = sha256 ?? Sha256();
 
   static const fileName = 'nocknock-e2ee-account-recovery-v1.json';
 
+  static const encryptedFileName = 'nocknock-e2ee-account-recovery-v2.json';
+  final Future<String?> Function(String uid, String? suggested) recoveryCode;
+  final SecureKeyValueStore _storage;
+  final E2eeKeyStore _devices;
+  final _cipher = AesGcm.with256bits();
+  final _requests = <String, Future<E2eeDeviceIdentity?>>{};
   final GoogleDriveAppDataClient client;
   final X25519 _x25519;
   final Sha256 _sha256;
 
   @override
-  Future<E2eeDeviceIdentity?> loadOrCreateIdentity(String userId) async {
-    final userBinding = await _userBinding(userId);
-    final existingFiles = await client.listFiles(fileName);
-    final existing = await _findIdentity(existingFiles, userBinding);
-    if (existing != null) return existing;
-    if (existingFiles.isNotEmpty) {
-      throw const FormatException(
-        'La identidad de recuperación de la cuenta está dañada',
-      );
-    }
+  Future<E2eeDeviceIdentity?> loadOrCreateIdentity(String userId) =>
+      _request(userId, false);
 
-    final candidate = await _newIdentity();
-    await client.createFile(
-      name: fileName,
-      contents: await _encodeIdentity(candidate, userBinding),
+  Future<E2eeDeviceIdentity?> restore(String userId) => _request(userId, true);
+
+  Future<E2eeDeviceIdentity?> _request(String uid, bool restoreOnly) {
+    final slot = '$uid/$restoreOnly';
+    return _requests.putIfAbsent(
+      slot,
+      () => _load(uid, restoreOnly).whenComplete(() {
+        _requests.remove(slot);
+      }),
     );
-
-    // Two devices may create the first backup concurrently. Re-reading the
-    // oldest valid file makes both converge before either identity registers.
-    final filesAfterCreate = await client.listFiles(fileName);
-    return await _findIdentity(filesAfterCreate, userBinding) ?? candidate;
   }
 
-  Future<E2eeDeviceIdentity?> _findIdentity(
-    List<GoogleDriveAppDataFile> files,
-    String userBinding,
-  ) async {
-    for (final file in files) {
-      try {
-        final identity = await _decodeIdentity(
-          await client.readFile(file.id),
-          userBinding,
-        );
-        if (identity != null) return identity;
-      } on Object {
-        // Ignore partial/corrupt duplicates and continue with the next file.
+  Future<E2eeDeviceIdentity?> _load(String uid, bool restoreOnly) async {
+    final binding = await _userBinding(uid);
+    final storageKey = 'recovery.code.v2.$binding';
+    final files = await client.listFiles(encryptedFileName);
+    final legacy = await client.listFiles(fileName);
+    if (restoreOnly && files.isEmpty && legacy.isEmpty) {
+      throw const EncryptionRecoveryUnavailable();
+    }
+    String? code = await _storage.read(storageKey);
+    final suggested = files.isEmpty
+        ? encodeBase64Url(await (await _cipher.newSecretKey()).extractBytes())
+        : null;
+    code ??= await recoveryCode(uid, suggested);
+    if (code == null) return null;
+    final key = SecretKey(decodeBase64Url(code));
+
+    if (files.isEmpty) {
+      E2eeDeviceIdentity? identity;
+      for (final file in legacy) {
+        identity = await _legacyIdentity(file.id, binding);
+        if (identity != null) break;
       }
+      if (legacy.isNotEmpty && identity == null) {
+        throw const FormatException('Respaldo incompatible.');
+      }
+      identity ??= await _devices.loadOrCreateIdentity(uid);
+      final encrypted = await _seal(identity, binding, key);
+      await client.createFile(name: encryptedFileName, contents: encrypted);
     }
-    return null;
+    // Read the canonical copy back from Drive before retiring any legacy copy.
+    final canonical = files.isEmpty
+        ? await client.listFiles(encryptedFileName)
+        : files;
+    if (canonical.isEmpty) {
+      throw const FormatException('No se pudo verificar el respaldo.');
+    }
+    final encoded = await client.readFile(canonical.first.id);
+    final opened = await _open(encoded, binding, key);
+    await _storage.write(storageKey, code);
+    for (final file in legacy) {
+      final old = await _legacyIdentity(file.id, binding);
+      if (old == null) continue;
+      final replacement = await _seal(old, binding, key);
+      final verified = await _open(replacement, binding, key);
+      if (verified.deviceId != old.deviceId) throw const FormatException();
+      await client.replaceFile(file.id, replacement);
+    }
+    return opened;
   }
 
-  Future<E2eeDeviceIdentity> _newIdentity() async {
-    final generated = await _x25519.newKeyPair();
-    final privateKey = await generated.extractPrivateKeyBytes();
-    final publicKey = await generated.extractPublicKey();
-    return E2eeDeviceIdentity(
-      deviceId: const Uuid().v4(),
-      keyPair: SimpleKeyPairData(
-        privateKey,
-        publicKey: publicKey,
-        type: KeyPairType.x25519,
-      ),
+  Future<E2eeDeviceIdentity?> _legacyIdentity(
+    String fileId,
+    String binding,
+  ) async {
+    final contents = await client.readFile(fileId);
+    try {
+      return await _decodeIdentity(contents, binding);
+    } on FormatException {
+      return null;
+    }
+  }
+
+  Future<String> _seal(
+    E2eeDeviceIdentity identity,
+    String binding,
+    SecretKey key,
+  ) async {
+    final plain = await _encodeIdentity(identity, binding);
+    final box = await _cipher.encrypt(
+      utf8.encode(plain),
+      secretKey: key,
+      aad: utf8.encode(binding),
     );
+    return jsonEncode({
+      'version': 2,
+      'box': encodeBase64Url(box.concatenation()),
+    });
+  }
+
+  Future<E2eeDeviceIdentity> _open(
+    String encoded,
+    String binding,
+    SecretKey key,
+  ) async {
+    final data = jsonDecode(encoded);
+    if (data is! Map || data['version'] != 2 || data['box'] is! String) {
+      throw const FormatException();
+    }
+    final box = SecretBox.fromConcatenation(
+      decodeBase64Url(data['box'] as String),
+      nonceLength: _cipher.nonceLength,
+      macLength: _cipher.macAlgorithm.macLength,
+    );
+    final plain = await _cipher.decrypt(
+      box,
+      secretKey: key,
+      aad: utf8.encode(binding),
+    );
+    return await _decodeIdentity(utf8.decode(plain), binding) ??
+        (throw const FormatException());
   }
 
   Future<String> _encodeIdentity(
@@ -264,4 +346,11 @@ class GoogleDriveE2eeAccountRecoveryIdentityStore
     }
     return difference == 0;
   }
+}
+
+class EncryptionRecoveryUnavailable implements Exception {
+  const EncryptionRecoveryUnavailable();
+  @override
+  String toString() =>
+      'Abre NockNock en un dispositivo de confianza y guarda tu código de recuperación.';
 }

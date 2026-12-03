@@ -255,6 +255,10 @@ class CollaborationRequiresSignInFailure implements Exception {
   const CollaborationRequiresSignInFailure();
 }
 
+class DeviceRecoveryRequired implements Exception {
+  const DeviceRecoveryRequired();
+}
+
 class EncryptionKeyUnavailableFailure implements Exception {
   const EncryptionKeyUnavailableFailure();
 }

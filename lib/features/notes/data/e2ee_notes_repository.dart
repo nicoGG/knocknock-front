@@ -922,6 +922,25 @@ class E2eeNotesRepository
       );
       try {
         await _registration;
+      } on DeviceRecoveryRequired {
+        _registration = null;
+        final store = _accountRecoveryIdentityStore;
+        if (store is! GoogleDriveE2eeAccountRecoveryIdentityStore) rethrow;
+        final trusted = await store.restore(userId);
+        if (trusted == null || userId != _requireUserId()) {
+          throw const EncryptionKeyUnavailableFailure();
+        }
+        await _transport.registerEncryptionDevice(
+          deviceId: trusted.deviceId,
+          publicKey: await trusted.publicKeyEncoded(),
+        );
+        if (userId != _requireUserId()) {
+          throw const EncryptionKeyUnavailableFailure();
+        }
+        _identity = trusted;
+        _accountRecoveryIdentity = trusted;
+        _registration = Future.value();
+        return trusted;
       } on Object {
         _registration = null;
         rethrow;

@@ -1,3 +1,4 @@
+import 'package:nocknock/features/notes/presentation/recovery_code_dialog.dart';
 import 'package:nocknock/features/subscriptions/plus_service.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_auth/firebase_auth.dart';
@@ -69,12 +70,14 @@ Future<void> main() async {
   authRepository.setBeforeSignOutHook(
     notificationsController.unregisterCurrentDevice,
   );
+  final recoveryNavigator = NavigatorObserver();
   runApp(
     NockNockApp(
       authRepository: authRepository,
-      navigatorObservers: telemetry.collectionEnabled
-          ? [telemetry.navigatorObserver]
-          : const [],
+      navigatorObservers: [
+        recoveryNavigator,
+        if (telemetry.collectionEnabled) telemetry.navigatorObserver,
+      ],
       preferences: preferences,
       notificationsController: notificationsController,
       repository: AuthAwareNotesRepository(
@@ -84,6 +87,16 @@ Future<void> main() async {
           userIdProvider: () => authRepository.currentUser?.id,
           accountRecoveryIdentityStore:
               GoogleDriveE2eeAccountRecoveryIdentityStore(
+                recoveryCode: (uid, suggested) async {
+                  final context = recoveryNavigator.navigator?.overlay?.context;
+                  if (context == null ||
+                      !context.mounted ||
+                      authRepository.currentUser?.id != uid) {
+                    return null;
+                  }
+                  final code = await requestRecoveryCode(context, suggested);
+                  return authRepository.currentUser?.id == uid ? code : null;
+                },
                 client: DioGoogleDriveAppDataClient(
                   authorizationHeadersProvider:
                       authRepository.accountRecoveryAuthorizationHeaders,
@@ -97,6 +110,7 @@ Future<void> main() async {
               apiBaseUrl: AppConfig.apiBaseUrl,
               socketBaseUrl: AppConfig.socketBaseUrl,
               accessTokenProvider: authRepository.getIdToken,
+              reauthenticate: authRepository.reauthenticate,
               telemetry: telemetry,
             ),
           ),

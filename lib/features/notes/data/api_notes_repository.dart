@@ -29,6 +29,7 @@ class ApiNotesRepository
     required String apiBaseUrl,
     required String socketBaseUrl,
     required Future<String?> Function() accessTokenProvider,
+    this.reauthenticate,
     AppTelemetry? telemetry,
     Dio? httpClient,
   }) : _accessTokenProvider = accessTokenProvider,
@@ -137,6 +138,7 @@ class ApiNotesRepository
       });
   }
 
+  final Future<String> Function()? reauthenticate;
   final Dio _dio;
   bool _legacyCompletionTimestamp = false;
   final io.Socket _socket;
@@ -229,10 +231,27 @@ class ApiNotesRepository
     required String deviceId,
     required String publicKey,
   }) async {
-    await _dio.post<void>(
-      '/encryption/devices',
-      data: {'deviceId': deviceId, 'publicKey': publicKey},
-    );
+    try {
+      await _dio.post<void>(
+        '/encryption/devices',
+        data: {'deviceId': deviceId, 'publicKey': publicKey},
+      );
+    } on DioException catch (e) {
+      if (e.response?.data case {'code': 'RECENT_LOGIN_REQUIRED'}) {
+        final authenticate = reauthenticate;
+        if (authenticate == null) rethrow;
+        await authenticate();
+        await _dio.post<void>(
+          '/encryption/devices',
+          data: {'deviceId': deviceId, 'publicKey': publicKey},
+        );
+        return;
+      }
+      if (e.response?.data case {'code': 'RECOVERY_REQUIRED'}) {
+        throw const DeviceRecoveryRequired();
+      }
+      rethrow;
+    }
   }
 
   @override
