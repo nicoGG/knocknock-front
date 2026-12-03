@@ -43,6 +43,13 @@ class ApiNotesRepository
          io.OptionBuilder()
              .setTransports(['websocket'])
              .setWebSocketConnector(connectResilientWebSocket)
+             .setAuthFn((reply) async {
+               try {
+                 reply({'token': await accessTokenProvider()});
+               } catch (_) {
+                 reply({});
+               }
+             })
              .disableAutoConnect()
              .build(),
        ) {
@@ -151,18 +158,6 @@ class ApiNotesRepository
       _socket.emit('board:join', boardId);
     } else {
       _events.add(const RealtimeConnectionAttemptStarted());
-      final String? token;
-      try {
-        token = await _accessTokenProvider();
-      } on Object {
-        _events.add(const RealtimeConnectionChanged(false));
-        rethrow;
-      }
-      if (token == null || token.isEmpty) {
-        _events.add(const RealtimeConnectionChanged(false));
-        return;
-      }
-      _socket.auth = {'token': token};
       _socket.connect();
     }
   }

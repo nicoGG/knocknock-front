@@ -11,6 +11,24 @@ import 'package:nocknock/features/notes/presentation/widgets/quick_capture_sheet
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
+  test('each account and guest see only their own pending shares', () async {
+    SharedPreferences.setMockInitialValues({
+      'nocknock.pending_text_captures.v1': '[{"id":"old","text":"legacy"}]',
+    });
+    final owner = QuickCaptureInbox(ownerUid: 'first');
+    await owner.enqueue('Privada');
+    for (final uid in [null, 'second']) {
+      final inbox = QuickCaptureInbox(ownerUid: uid);
+      await inbox.start(listenToPlatform: false);
+      expect(inbox.pending, isEmpty);
+      inbox.dispose();
+    }
+    final restored = QuickCaptureInbox(ownerUid: 'first');
+    await restored.start(listenToPlatform: false);
+    expect(restored.pending.single.text, 'Privada');
+    restored.dispose();
+    owner.dispose();
+  });
   test('text and links retain their content', () {
     final text = quickCaptureDraft('Comprar pan\nIntegral y leche', 'Nico');
     expect(text.title, 'Comprar pan');

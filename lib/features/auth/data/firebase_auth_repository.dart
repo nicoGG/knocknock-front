@@ -133,8 +133,36 @@ class FirebaseAuthRepository
 
   @override
   Future<void> deleteAccount() async {
-    final token = await getIdToken(forceRefresh: true);
-    if (token == null) {
+    final user = _firebaseAuth.currentUser;
+    if (user == null) throw const AuthFailure('Inicia sesión nuevamente.');
+    try {
+      if (kIsWeb) {
+        await user.reauthenticateWithPopup(
+          GoogleAuthProvider()
+            ..setCustomParameters({'prompt': 'select_account'}),
+        );
+      } else {
+        await initialize();
+        final account = await _googleSignIn.authenticate();
+        final idToken = account.authentication.idToken;
+        if (idToken == null) {
+          throw const AuthFailure('Google no pudo confirmar tu identidad.');
+        }
+        await user.reauthenticateWithCredential(
+          GoogleAuthProvider.credential(idToken: idToken),
+        );
+      }
+    } on GoogleSignInException {
+      throw const AuthFailure(
+        'No se confirmó tu identidad. La cuenta sigue activa.',
+      );
+    } on FirebaseAuthException {
+      throw const AuthFailure(
+        'Confirma tu identidad con la misma cuenta de Google.',
+      );
+    }
+    final token = await user.getIdToken(true);
+    if (token == null || _firebaseAuth.currentUser?.uid != user.uid) {
       throw const AuthFailure(
         'Inicia sesión nuevamente para eliminar tu cuenta.',
       );

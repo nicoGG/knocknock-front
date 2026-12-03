@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:async';
 
 import 'package:nocknock/features/assistant/assistant_client.dart';
 import 'package:nocknock/features/assistant/assistant_mascot.dart';
@@ -50,7 +51,11 @@ class NockNockApp extends StatefulWidget {
 }
 
 class _NockNockAppState extends State<NockNockApp> {
-  late final _captureInbox = QuickCaptureInbox(preferences: widget.preferences);
+  late QuickCaptureInbox _captureInbox;
+  late final StreamSubscription<String?> _captureAccountSubscription;
+
+  QuickCaptureInbox _inboxFor(String? uid) =>
+      QuickCaptureInbox(preferences: widget.preferences, ownerUid: uid);
   late final _mascotPosition = ValueNotifier<Alignment?>(
     _savedMascotPosition(),
   );
@@ -93,7 +98,7 @@ class _NockNockAppState extends State<NockNockApp> {
     return Alignment(x.clamp(-1.0, 1.0), y.clamp(-1.0, 1.0));
   }
 
-  final _navigatorKey = GlobalKey<NavigatorState>();
+  var _navigatorKey = GlobalKey<NavigatorState>();
   late final AppThemeController _themeController =
       widget.themeController ?? AppThemeController();
   late final bool _ownsThemeController = widget.themeController == null;
@@ -117,7 +122,18 @@ class _NockNockAppState extends State<NockNockApp> {
   @override
   void initState() {
     super.initState();
-    _captureInbox.start();
+    _captureInbox = _inboxFor(widget.authRepository.currentUser?.id)..start();
+    _captureAccountSubscription = widget.authRepository.authStateChanges
+        .map((user) => user?.id)
+        .distinct()
+        .listen((uid) {
+          if (!mounted || _captureInbox.ownerUid == uid) return;
+          _captureInbox.dispose();
+          setState(() {
+            _captureInbox = _inboxFor(uid)..start();
+            _navigatorKey = GlobalKey<NavigatorState>();
+          });
+        });
     _homeWidgets.start();
     if (_ownsThemeController) _themeController.load();
     if (_ownsBoardViewModeController) _boardViewModeController.load();
@@ -130,6 +146,7 @@ class _NockNockAppState extends State<NockNockApp> {
     _mascotPosition.dispose();
     _homeWidgets.dispose();
     if (_ownsListProtectionController) _listProtectionController.dispose();
+    _captureAccountSubscription.cancel();
     _captureInbox.dispose();
     super.dispose();
   }

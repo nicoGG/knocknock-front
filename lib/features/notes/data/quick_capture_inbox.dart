@@ -33,13 +33,17 @@ class CapturedText {
 /// Shares remain on this device until a note has actually been saved.
 class QuickCaptureInbox extends ChangeNotifier {
   QuickCaptureInbox({
+    this.ownerUid,
     SharedPreferences? preferences,
     SharedReceiptStore? receipts,
   }) : receipts = receipts ?? SharedReceiptStore() {
     _preferences = preferences;
   }
   final SharedReceiptStore receipts;
-  static const _key = 'nocknock.pending_text_captures.v1';
+  final String? ownerUid;
+  String get _key => ownerUid == null
+      ? 'nocknock.pending_text_captures.v2.guest'
+      : 'nocknock.pending_text_captures.v2.user.$ownerUid';
   SharedPreferences? _preferences;
   List<CapturedText> _pending = [];
   List<CapturedText> get pending => List.unmodifiable(_pending);
