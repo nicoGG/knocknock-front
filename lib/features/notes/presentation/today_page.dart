@@ -27,6 +27,7 @@ import 'package:nocknock/features/notes/domain/note.dart';
 import 'package:nocknock/features/notes/presentation/widgets/liquid_bottom_sheet.dart';
 
 part 'today_dashboard.dart';
+part 'today_planner.dart';
 
 bool canPostponeTodayReminder(Note note, DateTime now) {
   final reminder = note.reminderAt?.toLocal();
@@ -136,11 +137,15 @@ class TodayPage extends StatefulWidget {
     this.onAssistant,
     this.displayName,
     this.onQuickCreate,
+    this.loadStatements,
+    this.onOpenStatements,
     super.key,
   });
 
   final Future<void> Function(List<NoteSearchResult>, [MascotTip? tip])?
   onAssistant;
+  final Future<List<DateTime>> Function()? loadStatements;
+  final Future<void> Function()? onOpenStatements;
   final String? displayName;
   final Future<void> Function(BuildContext, String, TodayAction)? onQuickCreate;
   final NotesCubit cubit;
@@ -167,63 +172,160 @@ class _TodayPageState extends State<TodayPage> with WidgetsBindingObserver {
   String? _filter;
   DateTime? _filterChangedAt;
   final Set<String> _busyIds = {};
-  Set<String> _hidden = {};
+  Set<String> _hidden = {'statements'};
+  bool _startup = false;
+  bool _calendar = false;
+  List<_Section> _order = [..._Section.values]..remove(_Section.greeting);
   String get _prefsKey => 'today.hidden.v1.${widget.userId ?? "guest"}';
+  List<DateTime> _dates = const [];
+  bool _statementError = false;
+  bool _statementLoading = false;
+  int _statementVersion = 0;
+
+  Future<void> _refreshStatements() async {
+    final version = ++_statementVersion;
+    final load = widget.loadStatements;
+    if (load == null || !_show(_Section.statements)) return;
+    setState(() => _statementLoading = true);
+    try {
+      final dates = await load();
+      if (!mounted || version != _statementVersion) return;
+      setState(() {
+        _statementLoading = false;
+        _dates = dates;
+        _statementError = false;
+      });
+    } catch (_) {
+      if (!mounted || version != _statementVersion) return;
+      setState(() {
+        _dates = const [];
+        _statementLoading = false;
+        _statementError = true;
+      });
+    }
+  }
+
   Future<void> _restoreSections() async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      if (mounted) {
-        setState(() => _hidden = {...?prefs.getStringList(_prefsKey)});
-      }
+      if (!mounted) return;
+      final saved = prefs.getStringList('$_prefsKey.order') ?? [];
+      setState(() {
+        _hidden = {...?prefs.getStringList(_prefsKey)};
+        if (prefs.getBool('$_prefsKey.cmr') != true) _hidden.add('statements');
+        _startup = prefs.getBool(_startupKey(widget.userId)) ?? false;
+        _order = {
+          for (final key in saved) ..._order.where((s) => s.name == key),
+          ..._order,
+        }.toList();
+      });
+      unawaited(_refreshStatements());
     } catch (_) {
-      // Storage can be unavailable in private browsing.
+      // Keep optional financial imports off without local preferences.
     }
   }
 
   Future<void> _customize() async {
     final draft = {..._hidden};
+    var startup = _startup;
+    final order = _order
+        .where((s) => s != _Section.statements || widget.loadStatements != null)
+        .toList();
     final saved = await showLiquidBottomSheet<bool>(
       context: context,
       showDragHandle: true,
       isScrollControlled: true,
+      constraints: BoxConstraints(
+        maxHeight: MediaQuery.sizeOf(context).height * .9,
+      ),
       builder: (sheet) => StatefulBuilder(
         builder: (context, update) => SafeArea(
-          child: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  'Personalizar Hoy',
-                  style: Theme.of(context).textTheme.titleLarge,
-                ),
-                for (final section in _Section.values)
-                  SwitchListTile(
-                    title: Text(section.label),
-                    value: !draft.contains(section.name),
-                    onChanged: (show) => update(() {
-                      if (show) {
-                        draft.remove(section.name);
-                      } else {
-                        draft.add(section.name);
-                      }
-                    }),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                'Personalizar Hoy',
+                style: Theme.of(context).textTheme.titleLarge,
+              ),
+              Flexible(
+                child: SingleChildScrollView(
+                  child: Column(
+                    children: [
+                      SwitchListTile(
+                        title: const Text('Abrir Hoy al iniciar'),
+                        value: startup,
+                        onChanged: (v) => update(() => startup = v),
+                      ),
+                      for (final section in [_Section.greeting, ...order])
+                        SwitchListTile(
+                          key: ValueKey(section),
+                          secondary: section == _Section.greeting
+                              ? null
+                              : IconButton(
+                                  tooltip: 'Subir ${section.label}',
+                                  onPressed: order.first == section
+                                      ? null
+                                      : () => update(() {
+                                          final i = order.indexOf(section);
+                                          order.insert(
+                                            i - 1,
+                                            order.removeAt(i),
+                                          );
+                                        }),
+                                  icon: const Icon(Icons.arrow_upward_rounded),
+                                ),
+                          title: Text(section.label),
+                          subtitle: section == _Section.statements
+                              ? const Text(
+                                  'Consulta las fechas de los estados importados. Requiere conexión.',
+                                )
+                              : null,
+                          value: !draft.contains(section.name),
+                          onChanged: (show) => update(() {
+                            if (show) {
+                              draft.remove(section.name);
+                            } else {
+                              draft.add(section.name);
+                            }
+                          }),
+                        ),
+                    ],
                   ),
-                FilledButton(
-                  onPressed: () => Navigator.pop(sheet, true),
-                  child: const Text('Guardar'),
                 ),
-                const SizedBox(height: 16),
-              ],
-            ),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(sheet, true),
+                child: const Text('Guardar'),
+              ),
+              const SizedBox(height: 12),
+            ],
           ),
         ),
       ),
     );
     if (!mounted || saved != true) return;
-    setState(() => _hidden = draft);
+    setState(() {
+      _startup = startup;
+      _order = order;
+      _hidden = draft;
+      if (!_show(_Section.statements)) {
+        _dates = const [];
+        _statementError = false;
+      }
+    });
+    unawaited(_refreshStatements());
     try {
       final prefs = await SharedPreferences.getInstance();
-      if (await prefs.setStringList(_prefsKey, draft.toList())) return;
+      final results = await Future.wait([
+        prefs.setStringList(_prefsKey, draft.toList()),
+        prefs.setStringList(
+          '$_prefsKey.order',
+          order.map((s) => s.name).toList(),
+        ),
+        prefs.setBool(_startupKey(widget.userId), startup),
+        prefs.setBool('$_prefsKey.cmr', !draft.contains('statements')),
+      ]);
+      if (results.every((ok) => ok)) return;
     } catch (_) {
       // Keep the current selection for this session.
     }
@@ -276,6 +378,7 @@ class _TodayPageState extends State<TodayPage> with WidgetsBindingObserver {
 
   Future<void> _load() async {
     final generation = ++_generation;
+    if (generation > 1) unawaited(_refreshStatements());
     setState(() {
       _loading = true;
       _failed = false;
@@ -306,13 +409,19 @@ class _TodayPageState extends State<TodayPage> with WidgetsBindingObserver {
     }
   }
 
-  Future<void> _openAgenda(AgendaPeriod period) async {
+  Future<void> _openStatements() async {
+    await widget.onOpenStatements?.call();
+    if (mounted) await _refreshStatements();
+  }
+
+  Future<void> _openAgenda(AgendaPeriod period, [DateTime? day]) async {
     await Navigator.of(context).push<void>(
       MaterialPageRoute(
         builder: (_) => FinancialAgendaPage(
           cubit: widget.cubit,
           protection: widget.protection,
           initialPeriod: period,
+          initialDay: day,
         ),
       ),
     );
@@ -620,6 +729,15 @@ class _TodayPageState extends State<TodayPage> with WidgetsBindingObserver {
           title: const Text('Hoy'),
           actions: [
             IconButton(
+              tooltip: _calendar ? 'Cerrar calendario' : 'Calendario',
+              icon: Icon(
+                _calendar
+                    ? Icons.view_agenda_outlined
+                    : Icons.calendar_month_outlined,
+              ),
+              onPressed: () => setState(() => _calendar = !_calendar),
+            ),
+            IconButton(
               tooltip: 'Personalizar Hoy',
               onPressed: _customize,
               icon: const Icon(Icons.tune_rounded),
@@ -653,315 +771,451 @@ class _TodayPageState extends State<TodayPage> with WidgetsBindingObserver {
                         if (_busyIds.isEmpty) await _load();
                       },
                       child: ScrollEdgeFade(
-                        child: ListView(
-                          physics: const AlwaysScrollableScrollPhysics(),
-                          padding: EdgeInsets.fromLTRB(
-                            horizontal,
-                            12,
-                            horizontal,
-                            104,
-                          ),
-                          children: [
-                            _TodayGlassSurface(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Row(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    children: [
-                                      if (MediaQuery.textScalerOf(context)
-                                              .scale(1) <
-                                          1.4) ...[
-                                        Container(
-                                          padding: const EdgeInsets.all(10),
-                                          decoration: BoxDecoration(
-                                            color: colors.primary.withValues(
-                                              alpha: 0.12,
-                                            ),
-                                            borderRadius: BorderRadius.circular(
-                                              18,
-                                            ),
-                                          ),
-                                          child: _show(_Section.greeting)
-                                              ? const NockFace(size: 32)
-                                              : Icon(
-                                                  Icons.wb_sunny_rounded,
-                                                  color: colors.primary,
-                                                  size: 24,
-                                                ),
-                                        ),
-                                        const SizedBox(width: 14),
-                                      ],
-                                      Expanded(
-                                        child: Column(
-                                          crossAxisAlignment:
-                                              CrossAxisAlignment.start,
-                                          children: [
-                                            if (_show(_Section.greeting))
-                                              Text(
-                                                _greeting(
-                                                  now,
-                                                  widget.displayName,
-                                                ),
-                                                maxLines: 2,
-                                                overflow: TextOverflow.ellipsis,
-                                                style: theme
-                                                    .textTheme
-                                                    .titleMedium
-                                                    ?.copyWith(
-                                                      color: colors.primary,
-                                                      fontWeight:
-                                                          FontWeight.bold,
-                                                    ),
-                                              ),
-                                            Text(
-                                              MaterialLocalizations.of(context)
-                                                  .formatMediumDate(now),
-                                              style: theme.textTheme.labelLarge
-                                                  ?.copyWith(
-                                                    color:
-                                                        colors.onSurfaceVariant,
-                                                  ),
-                                            ),
-                                            const SizedBox(height: 6),
-                                            Text(
-                                              _failed
-                                                  ? 'Tus pendientes'
-                                                  : pending == 0
-                                                  ? 'Un día por delante'
-                                                  : pending == 1
-                                                  ? '1 pendiente para hoy'
-                                                  : '$pending pendientes para hoy',
-                                              style: theme.textTheme.titleLarge
-                                                  ?.copyWith(
-                                                    fontWeight: FontWeight.w800,
-                                                    letterSpacing: -0.4,
-                                                  ),
-                                            ),
-                                            const SizedBox(height: 6),
-                                            Text(
-                                              'Recordatorios y tareas asignadas',
-                                              style: theme.textTheme.bodyMedium
-                                                  ?.copyWith(
-                                                    color:
-                                                        colors.onSurfaceVariant,
-                                                  ),
-                                            ),
-                                          ],
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                  if (!_failed && total > 0) ...[
-                                    const SizedBox(height: 12),
-                                    Text(
-                                      '$completed de $total pendientes completados hoy',
-                                      key: const ValueKey(
-                                        'today-progress-label',
-                                      ),
-                                      style: theme.textTheme.labelLarge,
-                                    ),
-                                    const SizedBox(height: 8),
-                                    ClipRRect(
-                                      borderRadius: BorderRadius.circular(99),
-                                      child: LinearProgressIndicator(
-                                        value: completed / total,
-                                        minHeight: 5,
-                                        semanticsLabel:
-                                            'Progreso de hoy, $completed de $total pendientes',
-                                      ),
-                                    ),
-                                  ],
-                                ],
-                              ),
-                            ),
-                            if (!_failed &&
-                                _filter == null &&
-                                widget.onQuickCreate != null &&
-                                _show(_Section.actions))
-                              Padding(
-                                padding: const EdgeInsets.only(top: 12),
-                                child: Wrap(
-                                  spacing: 8,
-                                  runSpacing: 6,
-                                  children: [
-                                    for (final action in TodayAction.values)
-                                      ActionChip(
-                                        avatar: Icon(action.icon, size: 18),
-                                        label: Text(action.label),
-                                        onPressed: _creating || _loading
-                                            ? null
-                                            : () => _createNote(action),
-                                      ),
-                                  ],
-                                ),
-                              ),
-                            if (!_failed &&
-                                _filter == null &&
-                                (_show(_Section.agenda) ||
-                                    _show(_Section.budgets)))
-                              StreamBuilder(
+                        child: _calendar && !_failed
+                            ? StreamBuilder(
                                 stream: widget.cubit.stream,
                                 initialData: widget.cubit.state,
                                 builder: (context, snapshot) {
-                                  final allowed = {
+                                  final ids = {
                                     for (final list
                                         in snapshot.requireData.lists)
                                       if (!list.isEncryptionKeyPending &&
-                                          isAgendaType(
-                                            list.configuration.type,
-                                          ) &&
                                           widget.protection.canAccess(list.id))
                                         list.id,
                                   };
-                                  final records = _notes
-                                      .where((r) => allowed.contains(r.list.id))
-                                      .toList();
-                                  return _TodayAgenda(
-                                    dues: _show(_Section.agenda)
-                                        ? agendaDues(records)
-                                        : const [],
-                                    budgets: _show(_Section.budgets)
-                                        ? _monthlyBudgets(records, now)
-                                        : const [],
-                                    now: now,
-                                    onOpen: _openAgenda,
+                                  return _Planner(
+                                    notes: _notes
+                                        .where((r) => ids.contains(r.list.id))
+                                        .toList(),
+                                    dates: _dates,
+                                    onPreview: _previewNote,
+                                    onOpen: (day) =>
+                                        _openAgenda(AgendaPeriod.all, day),
+                                    onStatements: _openStatements,
+                                    horizontal: horizontal,
                                   );
                                 },
-                              ),
-                            if (!_failed &&
-                                (_filter != null ||
-                                    [
-                                      'Atrasadas',
-                                      'Para hoy',
-                                      'Asignadas a mí',
-                                      'Próximos recordatorios',
-                                      'Completadas hoy',
-                                    ].any(
-                                      (key) => groups[key]!.isNotEmpty,
-                                    ))) ...[
-                              const SizedBox(height: 16),
-                              Wrap(
-                                spacing: 8,
-                                runSpacing: 6,
-                                children: [
-                                  for (final key in [
-                                    'Atrasadas',
-                                    'Para hoy',
-                                    'Asignadas a mí',
-                                    'Próximos recordatorios',
-                                    'Completadas hoy',
-                                  ])
-                                    if (groups[key]!.isNotEmpty ||
-                                        _filter == key)
-                                      _TodayFilterChip(
-                                        key: ValueKey('today-filter-$key'),
-                                        label: key == 'Próximos recordatorios'
-                                            ? 'Próximos'
-                                            : key == 'Asignadas a mí'
-                                            ? 'Asignadas'
-                                            : key,
-                                        count: groups[key]!.length,
-                                        icon: switch (key) {
-                                          'Atrasadas' => Icons.history_rounded,
-                                          'Para hoy' => Icons.today_rounded,
-                                          'Asignadas a mí' =>
-                                            Icons.person_outline_rounded,
-                                          'Completadas hoy' =>
-                                            Icons.task_alt_rounded,
-                                          _ => Icons.event_outlined,
-                                        },
-                                        selected: _filter == key,
-                                        onTap: () => setState(() {
-                                          _filter = _filter == key ? null : key;
-                                          _filterChangedAt = DateTime.now();
-                                        }),
-                                      ),
-                                ],
-                              ),
-                            ],
-                            const SizedBox(height: 16),
-                            if (_failed)
-                              _TodayMessage(
-                                icon: Icons.cloud_off_rounded,
-                                title: 'No pudimos cargar tus pendientes',
-                                detail: 'Tus notas siguen guardadas. Intenta nuevamente.',
-                                action: TextButton.icon(
-                                  onPressed: _load,
-                                  icon: const Icon(Icons.refresh_rounded),
-                                  label: const Text('Reintentar'),
+                              )
+                            : ListView(
+                                physics: const AlwaysScrollableScrollPhysics(),
+                                padding: EdgeInsets.fromLTRB(
+                                  horizontal,
+                                  12,
+                                  horizontal,
+                                  104,
                                 ),
-                              )
-                            else if (!hasVisible)
-                              _TodayMessage(
-                                icon: Icons.task_alt_rounded,
-                                title: _filter == null
-                                    ? 'Sin tareas pendientes'
-                                    : 'Sin notas en este filtro',
-                                detail: _filter == null
-                                    ? 'No tienes recordatorios ni notas asignadas pendientes.'
-                                    : 'Aquí aparecerán las notas que correspondan a este estado.',
-                              )
-                            else
-                              for (final entry in visibleGroups)
-                                if (entry.value.isNotEmpty)
-                                  if (entry.key ==
-                                      'Próximos recordatorios') ...[
-                                    _sectionHeading(
-                                      context,
-                                      entry.key,
-                                      entry.value.length,
-                                    ),
-                                    for (final upcoming
-                                        in groupUpcomingReminders(
-                                          entry.value,
-                                          now: now,
-                                        ).entries)
-                                      if (upcoming.value.isNotEmpty)
-                                        if (upcoming.key == 'Más adelante')
-                                          ExpansionTile(
-                                            key: const PageStorageKey(
-                                              'today-later-reminders',
-                                            ),
-                                            tilePadding:
-                                                const EdgeInsets.symmetric(
-                                                  horizontal: 4,
+                                children: [
+                                  _TodayGlassSurface(
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Row(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.start,
+                                          children: [
+                                            if (MediaQuery.textScalerOf(context)
+                                                    .scale(1) <
+                                                1.4) ...[
+                                              Container(
+                                                padding: const EdgeInsets.all(
+                                                  10,
                                                 ),
-                                            title: Text(
-                                              'Más adelante · ${upcoming.value.length}',
-                                            ),
-                                            children: [
-                                              for (final result
-                                                  in upcoming.value)
-                                                _noteCard(
-                                                  context,
-                                                  result,
-                                                  entranceOrder[result
-                                                          .note
-                                                          .id] ??
-                                                      0,
+                                                decoration: BoxDecoration(
+                                                  color: colors.primary
+                                                      .withValues(alpha: 0.12),
+                                                  borderRadius:
+                                                      BorderRadius.circular(18),
                                                 ),
+                                                child: _show(_Section.greeting)
+                                                    ? const NockFace(size: 32)
+                                                    : Icon(
+                                                        Icons.wb_sunny_rounded,
+                                                        color: colors.primary,
+                                                        size: 24,
+                                                      ),
+                                              ),
+                                              const SizedBox(width: 14),
                                             ],
-                                          )
-                                        else ...[
-                                          Padding(
-                                            padding: const EdgeInsets.fromLTRB(
-                                              4,
-                                              8,
-                                              4,
-                                              10,
-                                            ),
-                                            child: Text(
-                                              upcoming.key,
-                                              style: theme.textTheme.labelLarge
-                                                  ?.copyWith(
-                                                    color:
-                                                        colors.onSurfaceVariant,
+                                            Expanded(
+                                              child: Column(
+                                                crossAxisAlignment:
+                                                    CrossAxisAlignment.start,
+                                                children: [
+                                                  if (_show(_Section.greeting))
+                                                    Text(
+                                                      _greeting(
+                                                        now,
+                                                        widget.displayName,
+                                                      ),
+                                                      maxLines: 2,
+                                                      overflow:
+                                                          TextOverflow.ellipsis,
+                                                      style: theme
+                                                          .textTheme
+                                                          .titleMedium
+                                                          ?.copyWith(
+                                                            color:
+                                                                colors.primary,
+                                                            fontWeight:
+                                                                FontWeight.bold,
+                                                          ),
+                                                    ),
+                                                  Text(
+                                                    MaterialLocalizations.of(
+                                                      context,
+                                                    ).formatMediumDate(now),
+                                                    style: theme
+                                                        .textTheme
+                                                        .labelLarge
+                                                        ?.copyWith(
+                                                          color: colors
+                                                              .onSurfaceVariant,
+                                                        ),
                                                   ),
+                                                  const SizedBox(height: 6),
+                                                  Text(
+                                                    _failed
+                                                        ? 'Tus pendientes'
+                                                        : pending == 0
+                                                        ? 'Un día por delante'
+                                                        : pending == 1
+                                                        ? '1 pendiente para hoy'
+                                                        : '$pending pendientes para hoy',
+                                                    style: theme
+                                                        .textTheme
+                                                        .titleLarge
+                                                        ?.copyWith(
+                                                          fontWeight:
+                                                              FontWeight.w800,
+                                                          letterSpacing: -0.4,
+                                                        ),
+                                                  ),
+                                                  const SizedBox(height: 6),
+                                                  if (!_failed &&
+                                                      _show(
+                                                        _Section.greeting,
+                                                      ) &&
+                                                      _filter == null &&
+                                                      pending > 0)
+                                                    _Suggestion(
+                                                      groups: groups,
+                                                      onSelect: (key) =>
+                                                          setState(() {
+                                                            _filter = key;
+                                                            _filterChangedAt =
+                                                                DateTime.now();
+                                                          }),
+                                                    )
+                                                  else
+                                                    Text(
+                                                      'Recordatorios y tareas asignadas',
+                                                      style: theme
+                                                          .textTheme
+                                                          .bodyMedium
+                                                          ?.copyWith(
+                                                            color: colors
+                                                                .onSurfaceVariant,
+                                                          ),
+                                                    ),
+                                                ],
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                        if (!_failed && total > 0) ...[
+                                          const SizedBox(height: 12),
+                                          Text(
+                                            '$completed de $total pendientes completados hoy',
+                                            key: const ValueKey(
+                                              'today-progress-label',
+                                            ),
+                                            style: theme.textTheme.labelLarge,
+                                          ),
+                                          const SizedBox(height: 8),
+                                          ClipRRect(
+                                            borderRadius: BorderRadius.circular(
+                                              99,
+                                            ),
+                                            child: LinearProgressIndicator(
+                                              value: completed / total,
+                                              minHeight: 5,
+                                              semanticsLabel:
+                                                  'Progreso de hoy, $completed de $total pendientes',
                                             ),
                                           ),
-                                          for (final result in upcoming.value)
+                                        ],
+                                      ],
+                                    ),
+                                  ),
+                                  if (!_failed && _filter == null)
+                                    StreamBuilder(
+                                      stream: widget.cubit.stream,
+                                      initialData: widget.cubit.state,
+                                      builder: (context, snapshot) {
+                                        final allowed = {
+                                          for (final list
+                                              in snapshot.requireData.lists)
+                                            if (!list.isEncryptionKeyPending &&
+                                                isAgendaType(
+                                                  list.configuration.type,
+                                                ) &&
+                                                widget.protection.canAccess(
+                                                  list.id,
+                                                ))
+                                              list.id,
+                                        };
+                                        final records = _notes
+                                            .where(
+                                              (r) =>
+                                                  allowed.contains(r.list.id),
+                                            )
+                                            .toList();
+                                        return Column(
+                                          children: [
+                                            for (final section in _order)
+                                              if (_show(section))
+                                                KeyedSubtree(
+                                                  key: ValueKey(section),
+                                                  child: switch (section) {
+                                                    _Section.actions
+                                                        when widget
+                                                                .onQuickCreate !=
+                                                            null =>
+                                                      Padding(
+                                                        padding:
+                                                            const EdgeInsets.only(
+                                                              top: 12,
+                                                            ),
+                                                        child: Wrap(
+                                                          spacing: 8,
+                                                          runSpacing: 6,
+                                                          children: [
+                                                            for (final action
+                                                                in TodayAction
+                                                                    .values)
+                                                              ActionChip(
+                                                                avatar: Icon(
+                                                                  action.icon,
+                                                                  size: 18,
+                                                                ),
+                                                                label: Text(
+                                                                  action.label,
+                                                                ),
+                                                                onPressed:
+                                                                    _creating ||
+                                                                        _loading
+                                                                    ? null
+                                                                    : () => _createNote(
+                                                                        action,
+                                                                      ),
+                                                              ),
+                                                          ],
+                                                        ),
+                                                      ),
+                                                    _Section.agenda =>
+                                                      _TodayAgenda(
+                                                        dues: agendaDues(
+                                                          records,
+                                                        ),
+                                                        budgets: const [],
+                                                        now: now,
+                                                        onOpen: _openAgenda,
+                                                      ),
+                                                    _Section.budgets =>
+                                                      _TodayAgenda(
+                                                        dues: const [],
+                                                        budgets:
+                                                            _monthlyBudgets(
+                                                              records,
+                                                              now,
+                                                            ),
+                                                        now: now,
+                                                        onOpen: _openAgenda,
+                                                      ),
+                                                    _Section.statements =>
+                                                      _statementLoading
+                                                          ? const LinearProgressIndicator(
+                                                              semanticsLabel: "Consultando vencimientos CMR",
+                                                            )
+                                                          : _CmrSummary(
+                                                              dates: _dates,
+                                                              failed:
+                                                                  _statementError,
+                                                              onTap:
+                                                                  _openStatements,
+                                                              now: now,
+                                                            ),
+                                                    _ =>
+                                                      const SizedBox.shrink(),
+                                                  },
+                                                ),
+                                          ],
+                                        );
+                                      },
+                                    ),
+                                  if (!_failed &&
+                                      (_filter != null ||
+                                          [
+                                            'Atrasadas',
+                                            'Para hoy',
+                                            'Asignadas a mí',
+                                            'Próximos recordatorios',
+                                            'Completadas hoy',
+                                          ].any(
+                                            (key) => groups[key]!.isNotEmpty,
+                                          ))) ...[
+                                    const SizedBox(height: 16),
+                                    Wrap(
+                                      spacing: 8,
+                                      runSpacing: 6,
+                                      children: [
+                                        for (final key in [
+                                          'Atrasadas',
+                                          'Para hoy',
+                                          'Asignadas a mí',
+                                          'Próximos recordatorios',
+                                          'Completadas hoy',
+                                        ])
+                                          if (groups[key]!.isNotEmpty ||
+                                              _filter == key)
+                                            _TodayFilterChip(
+                                              key: ValueKey(
+                                                'today-filter-$key',
+                                              ),
+                                              label:
+                                                  key ==
+                                                      'Próximos recordatorios'
+                                                  ? 'Próximos'
+                                                  : key == 'Asignadas a mí'
+                                                  ? 'Asignadas'
+                                                  : key,
+                                              count: groups[key]!.length,
+                                              icon: switch (key) {
+                                                'Atrasadas' =>
+                                                  Icons.history_rounded,
+                                                'Para hoy' =>
+                                                  Icons.today_rounded,
+                                                'Asignadas a mí' =>
+                                                  Icons.person_outline_rounded,
+                                                'Completadas hoy' =>
+                                                  Icons.task_alt_rounded,
+                                                _ => Icons.event_outlined,
+                                              },
+                                              selected: _filter == key,
+                                              onTap: () => setState(() {
+                                                _filter = _filter == key
+                                                    ? null
+                                                    : key;
+                                                _filterChangedAt =
+                                                    DateTime.now();
+                                              }),
+                                            ),
+                                      ],
+                                    ),
+                                  ],
+                                  const SizedBox(height: 16),
+                                  if (_failed)
+                                    _TodayMessage(
+                                      icon: Icons.cloud_off_rounded,
+                                      title: 'No pudimos cargar tus pendientes',
+                                      detail: 'Tus notas siguen guardadas. Intenta nuevamente.',
+                                      action: TextButton.icon(
+                                        onPressed: _load,
+                                        icon: const Icon(Icons.refresh_rounded),
+                                        label: const Text('Reintentar'),
+                                      ),
+                                    )
+                                  else if (!hasVisible)
+                                    _TodayMessage(
+                                      icon: Icons.task_alt_rounded,
+                                      title: _filter == null
+                                          ? 'Sin tareas pendientes'
+                                          : 'Sin notas en este filtro',
+                                      detail: _filter == null
+                                          ? 'No tienes recordatorios ni notas asignadas pendientes.'
+                                          : 'Aquí aparecerán las notas que correspondan a este estado.',
+                                    )
+                                  else
+                                    for (final entry in visibleGroups)
+                                      if (entry.value.isNotEmpty)
+                                        if (entry.key ==
+                                            'Próximos recordatorios') ...[
+                                          _sectionHeading(
+                                            context,
+                                            entry.key,
+                                            entry.value.length,
+                                          ),
+                                          for (final upcoming
+                                              in groupUpcomingReminders(
+                                                entry.value,
+                                                now: now,
+                                              ).entries)
+                                            if (upcoming.value.isNotEmpty)
+                                              if (upcoming.key ==
+                                                  'Más adelante')
+                                                ExpansionTile(
+                                                  key: const PageStorageKey(
+                                                    'today-later-reminders',
+                                                  ),
+                                                  tilePadding:
+                                                      const EdgeInsets.symmetric(
+                                                        horizontal: 4,
+                                                      ),
+                                                  title: Text(
+                                                    'Más adelante · ${upcoming.value.length}',
+                                                  ),
+                                                  children: [
+                                                    for (final result
+                                                        in upcoming.value)
+                                                      _noteCard(
+                                                        context,
+                                                        result,
+                                                        entranceOrder[result
+                                                                .note
+                                                                .id] ??
+                                                            0,
+                                                      ),
+                                                  ],
+                                                )
+                                              else ...[
+                                                Padding(
+                                                  padding:
+                                                      const EdgeInsets.fromLTRB(
+                                                        4,
+                                                        8,
+                                                        4,
+                                                        10,
+                                                      ),
+                                                  child: Text(
+                                                    upcoming.key,
+                                                    style: theme
+                                                        .textTheme
+                                                        .labelLarge
+                                                        ?.copyWith(
+                                                          color: colors
+                                                              .onSurfaceVariant,
+                                                        ),
+                                                  ),
+                                                ),
+                                                for (final result
+                                                    in upcoming.value)
+                                                  _noteCard(
+                                                    context,
+                                                    result,
+                                                    entranceOrder[result
+                                                            .note
+                                                            .id] ??
+                                                        0,
+                                                  ),
+                                              ],
+                                        ] else ...[
+                                          _sectionHeading(
+                                            context,
+                                            entry.key,
+                                            entry.value.length,
+                                          ),
+                                          for (final result in entry.value)
                                             _noteCard(
                                               context,
                                               result,
@@ -969,33 +1223,21 @@ class _TodayPageState extends State<TodayPage> with WidgetsBindingObserver {
                                                   0,
                                             ),
                                         ],
-                                  ] else ...[
-                                    _sectionHeading(
-                                      context,
-                                      entry.key,
-                                      entry.value.length,
+                                  if (widget.cubit.state.lists.any(
+                                    (list) =>
+                                        !widget.protection.canAccess(list.id),
+                                  ))
+                                    const _TodayHint(
+                                      icon: Icons.lock_rounded,
+                                      text: 'Las listas bloqueadas están ocultas. Desbloquéalas desde el tablero para incluirlas.',
                                     ),
-                                    for (final result in entry.value)
-                                      _noteCard(
-                                        context,
-                                        result,
-                                        entranceOrder[result.note.id] ?? 0,
-                                      ),
-                                  ],
-                            if (widget.cubit.state.lists.any(
-                              (list) => !widget.protection.canAccess(list.id),
-                            ))
-                              const _TodayHint(
-                                icon: Icons.lock_rounded,
-                                text: 'Las listas bloqueadas están ocultas. Desbloquéalas desde el tablero para incluirlas.',
+                                  if (widget.userId == null)
+                                    const _TodayHint(
+                                      icon: Icons.person_rounded,
+                                      text: 'Inicia sesión para incluir las notas asignadas a ti.',
+                                    ),
+                                ],
                               ),
-                            if (widget.userId == null)
-                              const _TodayHint(
-                                icon: Icons.person_rounded,
-                                text: 'Inicia sesión para incluir las notas asignadas a ti.',
-                              ),
-                          ],
-                        ),
                       ),
                     ),
             ),

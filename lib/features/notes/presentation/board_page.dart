@@ -238,14 +238,20 @@ class _BoardPageState extends State<BoardPage> with TickerProviderStateMixin {
     widget.listProtectionController.addListener(_restoreListProtectionState);
     final notificationsController = widget.notificationsController;
     if (notificationsController != null) {
-      _notificationTapSubscription = notificationsController.tapEvents.listen(
-        (data) => _handleNotificationData(
+      _notificationTapSubscription = notificationsController.tapEvents.listen((
+        data,
+      ) {
+        _startupNotification = true;
+        _handleNotificationData(
           notificationsController.takePendingTap() ?? data,
-        ),
-      );
+        );
+      });
       WidgetsBinding.instance.addPostFrameCallback((_) {
         final pending = notificationsController.takePendingTap();
-        if (pending != null) _handleNotificationData(pending);
+        if (pending != null) {
+          _startupNotification = true;
+          _handleNotificationData(pending);
+        }
       });
     }
   }
@@ -279,6 +285,34 @@ class _BoardPageState extends State<BoardPage> with TickerProviderStateMixin {
     _boardScrollController.dispose();
     _appBarScrollProgress.dispose();
     super.dispose();
+  }
+
+  bool _startupHandled = false;
+  bool _startupNotification = false;
+
+  void _scheduleTodayAtLaunch(NotesState state) {
+    if (_startupHandled || state.status != NotesStatus.ready) return;
+    _startupHandled = true;
+    final uid = context.read<AuthRepository>().currentUser?.id;
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (_startupNotification ||
+          !mounted ||
+          !await startsInToday(uid) ||
+          _startupNotification ||
+          !mounted) {
+        return;
+      }
+      if (context.read<AuthRepository>().currentUser?.id != uid ||
+          context.read<NotesCubit>().state.status != NotesStatus.ready ||
+          _captureOpen ||
+          _widgetActionOpen ||
+          widget.homeWidgets?.pendingAction != null ||
+          widget.captureInbox?.pending.isNotEmpty == true ||
+          ModalRoute.of(context)?.isCurrent != true) {
+        return;
+      }
+      await _openToday();
+    });
   }
 
   bool _widgetActionOpen = false;
@@ -636,6 +670,7 @@ class _BoardPageState extends State<BoardPage> with TickerProviderStateMixin {
         _scheduleBoardPagination(state);
         _scheduleCapture();
         _scheduleWidgetAction();
+        _scheduleTodayAtLaunch(state);
         final width = MediaQuery.sizeOf(context).width;
         final isCompact = width < 720;
         final rawScopedNotes = switch (_scope) {
@@ -802,9 +837,14 @@ class _BoardPageState extends State<BoardPage> with TickerProviderStateMixin {
             onOpenToday: _openToday,
             onOpenAgenda: _openFinancialAgenda,
             onOpenPersonalExpenses: () => Navigator.of(context).push<void>(
-              MaterialPageRoute(builder: (_) => PersonalExpensesPage(
-                client: PersonalExpensesClient(tokenProvider: () => context.read<AuthRepository>().getIdToken()),
-              )),
+              MaterialPageRoute(
+                builder: (_) => PersonalExpensesPage(
+                  client: PersonalExpensesClient(
+                    tokenProvider: () =>
+                        context.read<AuthRepository>().getIdToken(),
+                  ),
+                ),
+              ),
             ),
             onOpenAssistant: openBoardChat,
             favoriteListIds: _listShortcutsController.favorites,

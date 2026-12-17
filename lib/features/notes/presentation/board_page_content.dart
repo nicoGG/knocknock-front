@@ -736,6 +736,38 @@ extension _BoardPageContent on _BoardPageState {
           protection: widget.listProtectionController,
           userId: userId,
           displayName: context.read<AuthRepository>().currentUser?.displayName,
+          loadStatements: userId == null
+              ? null
+              : () async {
+                  final auth = context.read<AuthRepository>();
+                  if (auth.currentUser?.id != userId) return const [];
+                  final client = PersonalExpensesClient(
+                    tokenProvider: () => auth.getIdToken(),
+                  );
+                  try {
+                    final statements = await client.list();
+                    if (auth.currentUser?.id != userId) return const [];
+                    return upcomingCmrDates(statements);
+                  } finally {
+                    client.close();
+                  }
+                },
+          onOpenStatements: () async {
+            if (!mounted ||
+                context.read<AuthRepository>().currentUser?.id != userId) {
+              return;
+            }
+            final auth = context.read<AuthRepository>();
+            await Navigator.of(context).push<void>(
+              MaterialPageRoute(
+                builder: (_) => PersonalExpensesPage(
+                  client: PersonalExpensesClient(
+                    tokenProvider: () => auth.getIdToken(),
+                  ),
+                ),
+              ),
+            );
+          },
           onQuickCreate: (editorContext, id, action) async {
             ReminderScheduleSelection? schedule;
             NoteAttachment? receipt;

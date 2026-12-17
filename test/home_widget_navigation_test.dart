@@ -1,3 +1,6 @@
+import 'package:nocknock/features/notifications/logic/notifications_controller.dart';
+import 'package:nocknock/features/notes/presentation/today_page.dart';
+
 import 'dart:convert';
 
 import 'package:flutter_bloc/flutter_bloc.dart';
@@ -29,12 +32,59 @@ void main() {
         .setMockMethodCallHandler(channel, null),
   );
 
+  testWidgets('Hoy abre una vez al iniciar y permite volver al tablero', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({'today.start.v1.guest': true});
+    await tester.pumpWidget(
+      NockNockApp(repository: LocalNotesRepository(), authRepository: _Guest()),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byType(TodayPage), findsOneWidget);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(find.byType(TodayPage), findsNothing);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('Una notificación pendiente tiene prioridad sobre Hoy', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({'today.start.v1.guest': true});
+    final repo = LocalNotesRepository();
+    final list = await repo.createList('Lista notificada');
+    final auth = _Guest();
+    final notifications = _PendingNotification(auth, list.id);
+    addTearDown(notifications.dispose);
+    await tester.pumpWidget(
+      NockNockApp(
+        repository: repo,
+        authRepository: auth,
+        notificationsController: notifications,
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byType(TodayPage), findsNothing);
+    expect(
+      tester
+          .element(find.byType(BoardPage))
+          .read<NotesCubit>()
+          .state
+          .selectedListId,
+      list.id,
+    );
+    await tester.pumpWidget(const SizedBox());
+    await tester.pumpAndSettle();
+  });
+
   testWidgets(
     'cold widget capture opens the compact editor in its destination list',
     (tester) async {
       final repository = LocalNotesRepository();
       final destination = await repository.createList('Capturas widget');
       final preferences = await SharedPreferences.getInstance();
+      await preferences.setBool('today.start.v1.guest', true);
       await preferences.setString('home_widget.guest.list', destination.id);
       Map<String, dynamic>? published;
       Map<String, String>? action = {
@@ -172,9 +222,16 @@ void main() {
         await tester.pumpAndSettle();
         await tester.tap(find.byKey(const ValueKey('settings-menu-button')));
         await tester.pumpAndSettle();
-        await tester.tap(
-          find.byKey(const ValueKey('settings-appearance-button')),
+        final appearance = find.byKey(
+          const ValueKey('settings-appearance-button'),
         );
+        await Scrollable.ensureVisible(
+          tester.element(appearance),
+          alignment: .5,
+        );
+        await tester.pumpAndSettle();
+        expect(appearance.hitTestable(), findsOneWidget);
+        await tester.tap(appearance);
         // The profile background animates continuously; allow its transition
         // to finish without waiting for that ambient animation to settle.
         await tester.pump(const Duration(seconds: 1));
@@ -279,4 +336,17 @@ class _Guest implements AuthRepository {
   Future<void> signOut() async {}
   @override
   Future<void> deleteAccount() async {}
+}
+
+class _PendingNotification extends NotificationsController {
+  _PendingNotification(AuthRepository auth, this.target)
+    : super(authRepository: auth, apiBaseUrl: 'http://localhost:4000/api');
+  final String target;
+  bool taken = false;
+  @override
+  Map<String, String>? takePendingTap() {
+    if (taken) return null;
+    taken = true;
+    return {'boardId': target};
+  }
 }

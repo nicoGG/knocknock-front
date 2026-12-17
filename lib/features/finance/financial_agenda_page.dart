@@ -17,8 +17,10 @@ class FinancialAgendaPage extends StatefulWidget {
     required this.cubit,
     required this.protection,
     this.initialPeriod = AgendaPeriod.week,
+    this.initialDay,
     super.key,
   });
+  final DateTime? initialDay;
   final AgendaPeriod initialPeriod;
   final NotesCubit cubit;
   final ListProtectionController protection;
@@ -28,6 +30,7 @@ class FinancialAgendaPage extends StatefulWidget {
 
 class _FinancialAgendaPageState extends State<FinancialAgendaPage>
     with WidgetsBindingObserver {
+  late bool _filterDay = widget.initialDay != null;
   late AgendaPeriod _period = widget.initialPeriod;
   var _dues = <AgendaDue>[];
   var _loading = true;
@@ -174,7 +177,11 @@ class _FinancialAgendaPageState extends State<FinancialAgendaPage>
     final now = DateTime.now();
     final today = DateTime(now.year, now.month, now.day);
     final visible = _dues
-        .where((d) => _period.includes(d.date, today))
+        .where(
+          (d) => _filterDay
+              ? DateUtils.isSameDay(d.date, widget.initialDay)
+              : _period.includes(d.date, today),
+        )
         .toList();
     final totals = agendaTotals(visible);
     final overdue = _dues.where((d) => d.date.isBefore(today)).length;
@@ -224,6 +231,16 @@ class _FinancialAgendaPageState extends State<FinancialAgendaPage>
                         spacing: 8,
                         runSpacing: 6,
                         children: [
+                          if (widget.initialDay case final day?)
+                            ChoiceChip(
+                              label: Text(
+                                MaterialLocalizations.of(context)
+                                    .formatMediumDate(day),
+                              ),
+                              selected: _filterDay,
+                              onSelected: (_) =>
+                                  setState(() => _filterDay = true),
+                            ),
                           for (final period in AgendaPeriod.values)
                             ChoiceChip(
                               label: Text(
@@ -231,9 +248,11 @@ class _FinancialAgendaPageState extends State<FinancialAgendaPage>
                                     ? 'Vencidos ($overdue)'
                                     : period.label,
                               ),
-                              selected: _period == period,
-                              onSelected: (_) =>
-                                  setState(() => _period = period),
+                              selected: !_filterDay && _period == period,
+                              onSelected: (_) => setState(() {
+                                _filterDay = false;
+                                _period = period;
+                              }),
                             ),
                         ],
                       ),
@@ -272,7 +291,9 @@ class _FinancialAgendaPageState extends State<FinancialAgendaPage>
                           ),
                         ),
                       if (!_failed && !_loading && visible.isEmpty)
-                        _AgendaEmptyState(period: _period),
+                        _filterDay
+                            ? const Text('Sin vencimientos para esta fecha')
+                            : _AgendaEmptyState(period: _period),
                       for (final currency in totals.keys.toList()..sort())
                         ExpenseSurface(
                           highlighted: true,

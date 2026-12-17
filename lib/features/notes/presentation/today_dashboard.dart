@@ -125,7 +125,8 @@ enum _Section {
   greeting('Saludo de Nocky'),
   actions('Accesos rápidos'),
   agenda('Pagos y cobros'),
-  budgets('Presupuesto mensual');
+  budgets('Presupuesto mensual'),
+  statements('Vencimientos CMR');
 
   const _Section(this.label);
   final String label;
