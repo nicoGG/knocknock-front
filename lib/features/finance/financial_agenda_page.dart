@@ -16,8 +16,10 @@ class FinancialAgendaPage extends StatefulWidget {
   const FinancialAgendaPage({
     required this.cubit,
     required this.protection,
+    this.initialPeriod = AgendaPeriod.week,
     super.key,
   });
+  final AgendaPeriod initialPeriod;
   final NotesCubit cubit;
   final ListProtectionController protection;
   @override
@@ -26,7 +28,7 @@ class FinancialAgendaPage extends StatefulWidget {
 
 class _FinancialAgendaPageState extends State<FinancialAgendaPage>
     with WidgetsBindingObserver {
-  var _period = AgendaPeriod.week;
+  late AgendaPeriod _period = widget.initialPeriod;
   var _dues = <AgendaDue>[];
   var _loading = true;
   var _failed = false;
@@ -174,14 +176,7 @@ class _FinancialAgendaPageState extends State<FinancialAgendaPage>
     final visible = _dues
         .where((d) => _period.includes(d.date, today))
         .toList();
-    final totals = <String, ({int pay, int collect})>{};
-    for (final due in visible) {
-      final previous = totals[due.currency] ?? (pay: 0, collect: 0);
-      totals[due.currency] = (
-        pay: previous.pay + (due.receivable ? 0 : due.balance),
-        collect: previous.collect + (due.receivable ? due.balance : 0),
-      );
-    }
+    final totals = agendaTotals(visible);
     final overdue = _dues.where((d) => d.date.isBefore(today)).length;
     final dateFormat = DateFormat.yMMMMEEEEd('es');
     return Scaffold(
@@ -439,6 +434,7 @@ class _AgendaEmptyState extends StatelessWidget {
       AgendaPeriod.week => 'Tu semana, sin pendientes',
       AgendaPeriod.nextWeek => 'La próxima semana está libre',
       AgendaPeriod.overdue => 'Sin vencimientos atrasados',
+      AgendaPeriod.nextSevenDays => 'Sin vencimientos en los próximos 7 días',
       AgendaPeriod.all => 'Aún no hay vencimientos',
     };
     return Column(

@@ -5,6 +5,7 @@ enum AgendaPeriod {
   week('Esta semana'),
   nextWeek('Próxima semana'),
   overdue('Vencidos'),
+  nextSevenDays('Próximos 7 días'),
   all('Todos');
 
   const AgendaPeriod(this.label);
@@ -23,6 +24,9 @@ enum AgendaPeriod {
     );
     return switch (this) {
       all => true,
+      nextSevenDays =>
+        !date.isBefore(today) &&
+            date.isBefore(DateTime(today.year, today.month, today.day + 7)),
       overdue => date.isBefore(today),
       _ =>
         !date.isBefore(start) &&
@@ -112,4 +116,16 @@ List<AgendaDue> agendaDues(Iterable<NoteSearchResult> records) {
     if (date != 0) return date;
     return a.source.note.title.compareTo(b.source.note.title);
   });
+}
+
+Map<String, ({int pay, int collect})> agendaTotals(Iterable<AgendaDue> dues) {
+  final totals = <String, ({int pay, int collect})>{};
+  for (final due in dues) {
+    final previous = totals[due.currency] ?? (pay: 0, collect: 0);
+    totals[due.currency] = (
+      pay: previous.pay + (due.receivable ? 0 : due.balance),
+      collect: previous.collect + (due.receivable ? due.balance : 0),
+    );
+  }
+  return totals;
 }

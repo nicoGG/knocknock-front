@@ -1,3 +1,6 @@
+import 'package:nocknock/features/finance/financial_agenda.dart';
+import 'package:nocknock/features/finance/financial_agenda_page.dart';
+import 'package:nocknock/features/finance/financial_entry.dart';
 import 'package:nocknock/features/assistant/assistant_mascot.dart';
 
 import 'dart:async';
@@ -220,6 +223,19 @@ class _TodayPageState extends State<TodayPage> with WidgetsBindingObserver {
         );
       }
     }
+  }
+
+  Future<void> _openAgenda(AgendaPeriod period) async {
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (_) => FinancialAgendaPage(
+          cubit: widget.cubit,
+          protection: widget.protection,
+          initialPeriod: period,
+        ),
+      ),
+    );
+    if (mounted) await _load();
   }
 
   Future<void> _previewNote(NoteSearchResult result) async {
@@ -632,6 +648,32 @@ class _TodayPageState extends State<TodayPage> with WidgetsBindingObserver {
                                 ],
                               ),
                             ),
+                            if (!_failed && _filter == null)
+                              StreamBuilder(
+                                stream: widget.cubit.stream,
+                                initialData: widget.cubit.state,
+                                builder: (context, snapshot) {
+                                  final allowed = {
+                                    for (final list
+                                        in snapshot.requireData.lists)
+                                      if (!list.isEncryptionKeyPending &&
+                                          isAgendaType(
+                                            list.configuration.type,
+                                          ) &&
+                                          widget.protection.canAccess(list.id))
+                                        list.id,
+                                  };
+                                  return _TodayAgenda(
+                                    dues: agendaDues(
+                                      _notes.where(
+                                        (r) => allowed.contains(r.list.id),
+                                      ),
+                                    ),
+                                    now: now,
+                                    onOpen: _openAgenda,
+                                  );
+                                },
+                              ),
                             if (!_failed &&
                                 (_filter != null ||
                                     [
@@ -699,7 +741,7 @@ class _TodayPageState extends State<TodayPage> with WidgetsBindingObserver {
                               _TodayMessage(
                                 icon: Icons.task_alt_rounded,
                                 title: _filter == null
-                                    ? 'Todo al día'
+                                    ? 'Sin tareas pendientes'
                                     : 'Sin notas en este filtro',
                                 detail: _filter == null
                                     ? 'No tienes recordatorios ni notas asignadas pendientes.'
@@ -1217,6 +1259,101 @@ class _TodayFilterChip extends StatelessWidget {
               ),
             ),
           ),
+        ),
+      ),
+    );
+  }
+}
+
+class _TodayAgenda extends StatefulWidget {
+  const _TodayAgenda({
+    required this.dues,
+    required this.now,
+    required this.onOpen,
+  });
+  final List<AgendaDue> dues;
+  final DateTime now;
+  final ValueChanged<AgendaPeriod> onOpen;
+
+  @override
+  State<_TodayAgenda> createState() => _TodayAgendaState();
+}
+
+class _TodayAgendaState extends State<_TodayAgenda> {
+  bool _showAmounts = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final groups = {
+      for (final period in [AgendaPeriod.overdue, AgendaPeriod.nextSevenDays])
+        period: widget.dues
+            .where((d) => period.includes(d.date, widget.now))
+            .toList(),
+    }..removeWhere((_, dues) => dues.isEmpty);
+    if (groups.isEmpty) return const SizedBox.shrink();
+    final theme = Theme.of(context);
+    return Padding(
+      padding: const EdgeInsets.only(top: 12),
+      child: _TodayGlassSurface(
+        child: Column(
+          children: [
+            Row(
+              children: [
+                Icon(
+                  Icons.account_balance_wallet_outlined,
+                  color: theme.colorScheme.primary,
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    'Pagos y cobros',
+                    style: theme.textTheme.titleMedium,
+                  ),
+                ),
+                IconButton(
+                  tooltip: _showAmounts ? 'Ocultar montos' : 'Mostrar montos',
+                  onPressed: () => setState(() => _showAmounts = !_showAmounts),
+                  icon: Icon(
+                    _showAmounts
+                        ? Icons.visibility_off_outlined
+                        : Icons.visibility_outlined,
+                  ),
+                ),
+              ],
+            ),
+            for (final group in groups.entries)
+              Material(
+                color: Colors.transparent,
+                child: ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(
+                    '${group.key.label} (${group.value.length})',
+                    style: theme.textTheme.bodyLarge?.copyWith(
+                      color: group.key == AgendaPeriod.overdue
+                          ? theme.colorScheme.error
+                          : null,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  subtitle: _showAmounts
+                      ? Text(
+                          [
+                            for (final item in agendaTotals(
+                              group.value,
+                            ).entries) ...[
+                              if (item.value.pay > 0)
+                                'Por pagar · ${FinancialEntry.formatAmount(item.value.pay, item.key)}',
+                              if (item.value.collect > 0)
+                                'Por cobrar · ${FinancialEntry.formatAmount(item.value.collect, item.key)}',
+                            ],
+                          ].join('\n'),
+                        )
+                      : null,
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: () => widget.onOpen(group.key),
+                ),
+              ),
+          ],
         ),
       ),
     );

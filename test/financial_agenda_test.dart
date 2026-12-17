@@ -206,12 +206,14 @@ void main() {
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
-      final font = FontLoader('Avenir')
-        ..addFont(rootBundle.load('assets/fonts/Lato-Regular.ttf'));
-      await font.load();
-      final icons = FontLoader('MaterialIcons')
-        ..addFont(rootBundle.load('fonts/MaterialIcons-Regular.otf'));
-      await icons.load();
+      await tester.runAsync(() async {
+        final font = FontLoader('Avenir')
+          ..addFont(rootBundle.load('assets/fonts/Lato-Regular.ttf'));
+        await font.load();
+        final icons = FontLoader('MaterialIcons')
+          ..addFont(rootBundle.load('fonts/MaterialIcons-Regular.otf'));
+        await icons.load();
+      });
       final repo = LocalNotesRepository();
       final cubit = NotesCubit(repo);
       await tester.runAsync(cubit.load);
