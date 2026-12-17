@@ -735,6 +735,64 @@ extension _BoardPageContent on _BoardPageState {
           cubit: cubit,
           protection: widget.listProtectionController,
           userId: userId,
+          displayName: context.read<AuthRepository>().currentUser?.displayName,
+          onQuickCreate: (editorContext, id, action) async {
+            ReminderScheduleSelection? schedule;
+            NoteAttachment? receipt;
+            if (action == TodayAction.reminder) {
+              schedule = await showReminderSchedulePicker(editorContext);
+              if (schedule == null) return;
+            } else if (action == TodayAction.receipt) {
+              try {
+                receipt = (await pickNoteAttachments(
+                  context: editorContext,
+                  remaining: 1,
+                  includeCamera: true,
+                  imagesOnly: true,
+                )).firstOrNull;
+                if (receipt == null) return;
+              } on NoteAttachmentPickFailure catch (error) {
+                if (editorContext.mounted) {
+                  ScaffoldMessenger.of(editorContext)
+                      .showSnackBar(SnackBar(content: Text(error.message)));
+                }
+                return;
+              }
+            }
+            if (!mounted ||
+                !editorContext.mounted ||
+                context.read<AuthRepository>().currentUser?.id != userId ||
+                !widget.listProtectionController.canAccess(id) ||
+                !await _selectList(id) ||
+                !mounted ||
+                !editorContext.mounted ||
+                cubit.state.selectedListId != id ||
+                context.read<AuthRepository>().currentUser?.id != userId) {
+              return;
+            }
+            final destination = cubit.state.selectedList;
+            if (destination == null ||
+                !destination.canEdit ||
+                destination.isEncryptionKeyPending ||
+                !widget.listProtectionController.canAccess(id) ||
+                (schedule != null
+                    ? destination.isFinancial
+                    : destination.configuration.type !=
+                          NoteListType.expenses)) {
+              return;
+            }
+            if (schedule != null) {
+              await _openEditor(
+                editorContext: editorContext,
+                schedule: schedule,
+              );
+            } else {
+              await _openFinancialEditor(
+                editorContext: editorContext,
+                initialReceipt: receipt,
+              );
+            }
+          },
           onAssistant: (notes, [tip]) async {
             await _openAssistant(todayNotes: notes, tip: tip);
           },
@@ -1242,6 +1300,7 @@ extension _BoardPageContent on _BoardPageState {
   Future<void> _openEditor({
     Note? note,
     Note? initialNote,
+    ReminderScheduleSelection? schedule,
     BuildContext? editorContext,
   }) async {
     if (context.read<NotesCubit>().state.selectedList?.isFinancial == true) {
@@ -1268,6 +1327,7 @@ extension _BoardPageContent on _BoardPageState {
             showAuthorField: currentUser == null,
             assignees: availableAssignees,
             initialNote: initialNote,
+            initialSchedule: schedule,
             suggest:
                 currentUser == null ||
                     destination == null ||

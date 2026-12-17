@@ -107,6 +107,7 @@ Future<NoteDraft?> showCreateNoteDialog({
   required List<ListCollaborator> assignees,
   Future<AssistantDraft?> Function(String)? suggest,
   Note? initialNote,
+  ReminderScheduleSelection? initialSchedule,
 }) {
   final disableAnimations = MediaQuery.disableAnimationsOf(context);
   final now = DateTime.now();
@@ -114,6 +115,8 @@ Future<NoteDraft?> showCreateNoteDialog({
       initialNote ??
       Note(
         id: 'new-note',
+        reminderAt: initialSchedule?.reminderAt,
+        reminderRecurrence: initialSchedule?.recurrence,
         boardId: '',
         title: '',
         content: '',

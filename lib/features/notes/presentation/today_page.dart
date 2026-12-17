@@ -1,3 +1,7 @@
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:nocknock/features/finance/financial_reports.dart';
+import 'package:nocknock/features/finance/list_configuration.dart';
+import 'package:nocknock/features/notes/domain/note_list.dart';
 import 'package:nocknock/features/finance/financial_agenda.dart';
 import 'package:nocknock/features/finance/financial_agenda_page.dart';
 import 'package:nocknock/features/finance/financial_entry.dart';
@@ -21,6 +25,8 @@ import 'package:nocknock/features/notes/logic/notes_cubit.dart';
 import 'package:nocknock/features/notes/logic/notes_error_message.dart';
 import 'package:nocknock/features/notes/domain/note.dart';
 import 'package:nocknock/features/notes/presentation/widgets/liquid_bottom_sheet.dart';
+
+part 'today_dashboard.dart';
 
 bool canPostponeTodayReminder(Note note, DateTime now) {
   final reminder = note.reminderAt?.toLocal();
@@ -128,11 +134,15 @@ class TodayPage extends StatefulWidget {
     required this.onPreviewNote,
     required this.onCreateNote,
     this.onAssistant,
+    this.displayName,
+    this.onQuickCreate,
     super.key,
   });
 
   final Future<void> Function(List<NoteSearchResult>, [MascotTip? tip])?
   onAssistant;
+  final String? displayName;
+  final Future<void> Function(BuildContext, String, TodayAction)? onQuickCreate;
   final NotesCubit cubit;
   final ListProtectionController protection;
   final String? userId;
@@ -157,12 +167,83 @@ class _TodayPageState extends State<TodayPage> with WidgetsBindingObserver {
   String? _filter;
   DateTime? _filterChangedAt;
   final Set<String> _busyIds = {};
+  Set<String> _hidden = {};
+  String get _prefsKey => 'today.hidden.v1.${widget.userId ?? "guest"}';
+  Future<void> _restoreSections() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (mounted) {
+        setState(() => _hidden = {...?prefs.getStringList(_prefsKey)});
+      }
+    } catch (_) {
+      // Storage can be unavailable in private browsing.
+    }
+  }
+
+  Future<void> _customize() async {
+    final draft = {..._hidden};
+    final saved = await showLiquidBottomSheet<bool>(
+      context: context,
+      showDragHandle: true,
+      isScrollControlled: true,
+      builder: (sheet) => StatefulBuilder(
+        builder: (context, update) => SafeArea(
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  'Personalizar Hoy',
+                  style: Theme.of(context).textTheme.titleLarge,
+                ),
+                for (final section in _Section.values)
+                  SwitchListTile(
+                    title: Text(section.label),
+                    value: !draft.contains(section.name),
+                    onChanged: (show) => update(() {
+                      if (show) {
+                        draft.remove(section.name);
+                      } else {
+                        draft.add(section.name);
+                      }
+                    }),
+                  ),
+                FilledButton(
+                  onPressed: () => Navigator.pop(sheet, true),
+                  child: const Text('Guardar'),
+                ),
+                const SizedBox(height: 16),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    if (!mounted || saved != true) return;
+    setState(() => _hidden = draft);
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (await prefs.setStringList(_prefsKey, draft.toList())) return;
+    } catch (_) {
+      // Keep the current selection for this session.
+    }
+    if (mounted) {
+      _messengerKey.currentState?.showSnackBar(
+        const SnackBar(
+          content: Text('Los cambios solo se aplicarán en esta sesión.'),
+        ),
+      );
+    }
+  }
+
+  bool _show(_Section section) => !_hidden.contains(section.name);
   final _newNoteDock = GlobalKey();
   final _messengerKey = GlobalKey<ScaffoldMessengerState>();
 
   @override
   void initState() {
     super.initState();
+    unawaited(_restoreSections());
     WidgetsBinding.instance.addObserver(this);
     widget.protection.addListener(_protectionChanged);
     _clock = Timer.periodic(const Duration(minutes: 1), (_) {
@@ -426,16 +507,24 @@ class _TodayPageState extends State<TodayPage> with WidgetsBindingObserver {
     );
   }
 
-  Future<void> _createNote() async {
+  Future<void> _createNote([TodayAction? action]) async {
     if (_creating || _previewing) return;
-    final lists = widget.cubit.state.lists
-        .where((list) => list.canEdit && widget.protection.canAccess(list.id))
-        .toList();
+    bool eligible(NoteList list) =>
+        list.canEdit &&
+        !list.isEncryptionKeyPending &&
+        widget.protection.canAccess(list.id) &&
+        (action == null ||
+            (action == TodayAction.reminder
+                ? !list.isFinancial
+                : list.configuration.type == NoteListType.expenses));
+    final lists = widget.cubit.state.lists.where(eligible).toList();
     if (lists.isEmpty) {
       _messengerKey.currentState?.showSnackBar(
-        const SnackBar(
+        SnackBar(
           content: Text(
-            'Desbloquea una lista desde el tablero para crear una nota.',
+            action == TodayAction.expense || action == TodayAction.receipt
+                ? 'Crea o desbloquea una lista de gastos editable en el tablero.'
+                : 'Crea o desbloquea una lista de notas editable en el tablero.',
           ),
         ),
       );
@@ -458,7 +547,9 @@ class _TodayPageState extends State<TodayPage> with WidgetsBindingObserver {
                 Padding(
                   padding: const EdgeInsets.all(16),
                   child: Text(
-                    '¿En qué lista la guardamos?',
+                    action == null
+                        ? '¿En qué lista la guardamos?'
+                        : 'Elige una lista para guardar el registro',
                     style: Theme.of(context).textTheme.titleLarge,
                   ),
                 ),
@@ -474,8 +565,21 @@ class _TodayPageState extends State<TodayPage> with WidgetsBindingObserver {
         ),
       );
       if (!mounted || id == null || !widget.protection.canAccess(id)) return;
-      await widget.onCreateNote(context, id);
+      if (!widget.cubit.state.lists.any((l) => l.id == id && eligible(l))) {
+        return;
+      }
+      if (action == null) {
+        await widget.onCreateNote(context, id);
+      } else {
+        await widget.onQuickCreate!(context, id, action);
+      }
       if (mounted) await _load();
+    } catch (error) {
+      if (mounted) {
+        _messengerKey.currentState?.showSnackBar(
+          SnackBar(content: Text(notesErrorMessage(error))),
+        );
+      }
     } finally {
       if (mounted) setState(() => _creating = false);
     }
@@ -515,6 +619,11 @@ class _TodayPageState extends State<TodayPage> with WidgetsBindingObserver {
           surfaceTintColor: Colors.transparent,
           title: const Text('Hoy'),
           actions: [
+            IconButton(
+              tooltip: 'Personalizar Hoy',
+              onPressed: _customize,
+              icon: const Icon(Icons.tune_rounded),
+            ),
             IconButton(
               tooltip: 'Actualizar',
               onPressed: _loading || _busyIds.isNotEmpty ? null : _load,
@@ -574,11 +683,13 @@ class _TodayPageState extends State<TodayPage> with WidgetsBindingObserver {
                                               18,
                                             ),
                                           ),
-                                          child: Icon(
-                                            Icons.wb_sunny_rounded,
-                                            color: colors.primary,
-                                            size: 24,
-                                          ),
+                                          child: _show(_Section.greeting)
+                                              ? const NockFace(size: 32)
+                                              : Icon(
+                                                  Icons.wb_sunny_rounded,
+                                                  color: colors.primary,
+                                                  size: 24,
+                                                ),
                                         ),
                                         const SizedBox(width: 14),
                                       ],
@@ -587,6 +698,23 @@ class _TodayPageState extends State<TodayPage> with WidgetsBindingObserver {
                                           crossAxisAlignment:
                                               CrossAxisAlignment.start,
                                           children: [
+                                            if (_show(_Section.greeting))
+                                              Text(
+                                                _greeting(
+                                                  now,
+                                                  widget.displayName,
+                                                ),
+                                                maxLines: 2,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: theme
+                                                    .textTheme
+                                                    .titleMedium
+                                                    ?.copyWith(
+                                                      color: colors.primary,
+                                                      fontWeight:
+                                                          FontWeight.bold,
+                                                    ),
+                                              ),
                                             Text(
                                               MaterialLocalizations.of(context)
                                                   .formatMediumDate(now),
@@ -648,7 +776,31 @@ class _TodayPageState extends State<TodayPage> with WidgetsBindingObserver {
                                 ],
                               ),
                             ),
-                            if (!_failed && _filter == null)
+                            if (!_failed &&
+                                _filter == null &&
+                                widget.onQuickCreate != null &&
+                                _show(_Section.actions))
+                              Padding(
+                                padding: const EdgeInsets.only(top: 12),
+                                child: Wrap(
+                                  spacing: 8,
+                                  runSpacing: 6,
+                                  children: [
+                                    for (final action in TodayAction.values)
+                                      ActionChip(
+                                        avatar: Icon(action.icon, size: 18),
+                                        label: Text(action.label),
+                                        onPressed: _creating || _loading
+                                            ? null
+                                            : () => _createNote(action),
+                                      ),
+                                  ],
+                                ),
+                              ),
+                            if (!_failed &&
+                                _filter == null &&
+                                (_show(_Section.agenda) ||
+                                    _show(_Section.budgets)))
                               StreamBuilder(
                                 stream: widget.cubit.stream,
                                 initialData: widget.cubit.state,
@@ -663,12 +815,16 @@ class _TodayPageState extends State<TodayPage> with WidgetsBindingObserver {
                                           widget.protection.canAccess(list.id))
                                         list.id,
                                   };
+                                  final records = _notes
+                                      .where((r) => allowed.contains(r.list.id))
+                                      .toList();
                                   return _TodayAgenda(
-                                    dues: agendaDues(
-                                      _notes.where(
-                                        (r) => allowed.contains(r.list.id),
-                                      ),
-                                    ),
+                                    dues: _show(_Section.agenda)
+                                        ? agendaDues(records)
+                                        : const [],
+                                    budgets: _show(_Section.budgets)
+                                        ? _monthlyBudgets(records, now)
+                                        : const [],
                                     now: now,
                                     onOpen: _openAgenda,
                                   );
@@ -1259,101 +1415,6 @@ class _TodayFilterChip extends StatelessWidget {
               ),
             ),
           ),
-        ),
-      ),
-    );
-  }
-}
-
-class _TodayAgenda extends StatefulWidget {
-  const _TodayAgenda({
-    required this.dues,
-    required this.now,
-    required this.onOpen,
-  });
-  final List<AgendaDue> dues;
-  final DateTime now;
-  final ValueChanged<AgendaPeriod> onOpen;
-
-  @override
-  State<_TodayAgenda> createState() => _TodayAgendaState();
-}
-
-class _TodayAgendaState extends State<_TodayAgenda> {
-  bool _showAmounts = false;
-
-  @override
-  Widget build(BuildContext context) {
-    final groups = {
-      for (final period in [AgendaPeriod.overdue, AgendaPeriod.nextSevenDays])
-        period: widget.dues
-            .where((d) => period.includes(d.date, widget.now))
-            .toList(),
-    }..removeWhere((_, dues) => dues.isEmpty);
-    if (groups.isEmpty) return const SizedBox.shrink();
-    final theme = Theme.of(context);
-    return Padding(
-      padding: const EdgeInsets.only(top: 12),
-      child: _TodayGlassSurface(
-        child: Column(
-          children: [
-            Row(
-              children: [
-                Icon(
-                  Icons.account_balance_wallet_outlined,
-                  color: theme.colorScheme.primary,
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Text(
-                    'Pagos y cobros',
-                    style: theme.textTheme.titleMedium,
-                  ),
-                ),
-                IconButton(
-                  tooltip: _showAmounts ? 'Ocultar montos' : 'Mostrar montos',
-                  onPressed: () => setState(() => _showAmounts = !_showAmounts),
-                  icon: Icon(
-                    _showAmounts
-                        ? Icons.visibility_off_outlined
-                        : Icons.visibility_outlined,
-                  ),
-                ),
-              ],
-            ),
-            for (final group in groups.entries)
-              Material(
-                color: Colors.transparent,
-                child: ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: Text(
-                    '${group.key.label} (${group.value.length})',
-                    style: theme.textTheme.bodyLarge?.copyWith(
-                      color: group.key == AgendaPeriod.overdue
-                          ? theme.colorScheme.error
-                          : null,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                  subtitle: _showAmounts
-                      ? Text(
-                          [
-                            for (final item in agendaTotals(
-                              group.value,
-                            ).entries) ...[
-                              if (item.value.pay > 0)
-                                'Por pagar · ${FinancialEntry.formatAmount(item.value.pay, item.key)}',
-                              if (item.value.collect > 0)
-                                'Por cobrar · ${FinancialEntry.formatAmount(item.value.collect, item.key)}',
-                            ],
-                          ].join('\n'),
-                        )
-                      : null,
-                  trailing: const Icon(Icons.chevron_right_rounded),
-                  onTap: () => widget.onOpen(group.key),
-                ),
-              ),
-          ],
         ),
       ),
     );
